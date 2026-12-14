@@ -1,6 +1,7 @@
 name: Claude review
 
-# Automatic Claude review on every ready pull request: a summary plus inline comments.
+# Automatic Claude review on every ready pull request: one summary comment (updated on later pushes)
+# plus inline comments on the exact lines.
 # It comments only; it never approves, requests changes or merges. Not a required check.
 on:
   pull_request:
@@ -31,17 +32,46 @@ jobs:
         with:
           fetch-depth: 1
 
-      # Official example from https://code.claude.com/docs/en/github-actions ("Run a skill").
-      # The code-review plugin reviews the diff for bugs and CLAUDE.md rules;
-      # --comment posts the findings to the PR instead of only the run log.
+      # Custom review prompt, written for a learning project: bugs, design and style, each with
+      # what breaks and when, as hints rather than finished code (CLAUDE.md, "How to work with me").
       - uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          plugin_marketplaces: "https://github.com/anthropics/claude-plugins-official.git"
-          plugins: "code-review@claude-plugins-official"
-          prompt: "/code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}"
-          # The inline-comment tool starts only when it is allowed here.
-          claude_args: '--allowedTools "mcp__github_inline_comment__create_inline_comment"'
-          # TEMPORARY diagnostic: prints Claude's full transcript in the (public) run log.
-          # Reviews currently end after 2-3 turns without posting; remove once the cause is fixed.
-          show_full_output: true
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+
+            You are reviewing a pull request in Switchboard, a learning project: the author is building an
+            in-process mediator for .NET to understand the foundations by writing it themselves.
+            Read CLAUDE.md first. Its "How to work with me", "Conventions and decisions so far" and
+            "Current status" sections are the standard for this review.
+
+            1. Gather context with `gh pr view <number> --json title,body,files,commits` and `gh pr diff <number>`.
+               Read changed files in full where the diff alone isn't enough.
+            2. Check earlier reviews with `gh pr view <number> --comments`. If there is an earlier "## Claude review"
+               summary, focus on what changed since then and don't repeat inline comments already made.
+            3. Review the change in this order of severity:
+               - Bug: wrong behaviour, crashes, races, leaks, broken contracts or guarantees.
+               - Design: API shape, responsibilities, hot-path allocations, choices that will hurt later
+                 steps of the build plan.
+               - Style: CLAUDE.md conventions, naming, clarity.
+               For every finding, say what breaks or gets harder and when, with a concrete scenario.
+               Report only what you are confident about. Skip anything the build already enforces
+               (warnings are errors and .editorconfig is checked at build).
+            4. Teach, don't write. For library code under src/Switchboard, give hints, guiding questions or at most
+               a signature or skeleton with the body left to the author; never a complete implementation.
+               Playground and test code may get concrete suggestions.
+            5. Post each finding as an inline comment on the exact line with
+               mcp__github_inline_comment__create_inline_comment, starting with its severity in bold:
+               **Bug**, **Design** or **Style**.
+            6. Post one summary with `gh pr comment <number> --edit-last --create-if-none --body-file -`
+               (body on stdin), so later runs update it rather than adding comments. Start it with "## Claude review",
+               then give the number of findings per severity, the most important point, and what the change does well.
+               If you found nothing, say so in one line and say what you checked.
+
+            Never approve, request changes, push commits or edit files.
+          # Read-only review: gh to read the PR and post the summary, the inline-comment tool
+          # (it starts only when allowed here), file reading; no file edits.
+          claude_args: >-
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Read,Grep,Glob"
+            --disallowedTools "Edit,Write,NotebookEdit"
