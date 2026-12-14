@@ -38,14 +38,15 @@ Switchboard.slnx
 src/
   Switchboard/                core library
     Abstractions/             contracts only: IRequest<T>, IRequest, IRequestHandler<,>, ISender, Unit
-    Mediator.cs               ISender implementation; static wrapper cache
+    Mediator.cs               ISender implementation: null check, cache lookup, dispatch
+    RequestHandlerWrapperCache.cs   internal static <TResponse>: per-response wrapper cache, the only reflection
     RequestHandlerWrapper.cs  internal abstract RequestHandlerWrapper<TResponse>
     RequestHandlerWrapperImplementation.cs   internal sealed <TRequest, TResponse>: typed handler call
   Switchboard.Playground/     console app for trying things
     Requests/GetDog.cs        request + handler (IRequest<string>)
     Requests/PetDog.cs        command + handler (IRequest = IRequest<Unit>)
     Requests/GetCat.cs        request with no handler, shows the missing-handler exception
-    Program.cs                sends each type twice, prints Mediator's wrapper cache via reflection
+    Program.cs                sends each type twice, prints the per-response wrapper caches via reflection (reads the private `_wrappers` field by name)
 ```
 
 Planned later: `tests/Switchboard.Tests` (step 5), `benchmarks/Switchboard.Benchmarks` (step 6), `src/Switchboard.SourceGenerator` (step 7, targets netstandard2.0).
@@ -60,8 +61,8 @@ Planned later: `tests/Switchboard.Tests` (step 5), `benchmarks/Switchboard.Bench
 - `IRequestHandler<in TRequest, TResponse> where TRequest : IRequest<TResponse>`. The handler's `CancellationToken` has no default; only `ISender` has one.
 - Commands without a result use `IRequest` (= `IRequest<Unit>`); `Unit` is a `readonly record struct` with `Unit.Value`.
 - Microsoft DI ignores variance when resolving: a handler for a base type is not found for derived types unless registration/dispatch does it deliberately (relevant for step 2).
-- **Dispatch via a cached wrapper.** `Mediator` keeps a `static ConcurrentDictionary<Type, object>` keyed by `request.GetType()`. On a miss, `GetOrAdd`'s factory builds `RequestHandlerWrapperImplementation<TRequest, TResponse>` with `MakeGenericType` + `Activator.CreateInstance`; that is the only reflection. The wrapper resolves `typeof(IRequestHandler<TRequest, TResponse>)` (a type token, not reflection) and calls `HandleAsync` directly.
-- **The factory is a `static` lambda using only its key and `typeof(TResponse)`.** Type parameters aren't captures, so the compiler caches one delegate per `TResponse`: no allocation on a cache hit. `static` makes any future capture (e.g. of `request`) a build error. The `factoryArgument` overload is only needed for runtime values.
+- **Dispatch via a cached wrapper.** `SendAsync` does `ThrowIfNull(request)`, then `RequestHandlerWrapperCache<TResponse>.Get(request.GetType())`. The cache is a static generic class, so each `TResponse` has its own private `ConcurrentDictionary<Type, RequestHandlerWrapper<TResponse>>`: values are typed exactly (no `object`, no type check), and a type implementing `IRequest<>` twice gets a correct wrapper per response type. On a miss, `GetOrAdd`'s factory builds `RequestHandlerWrapperImplementation<TRequest, TResponse>` with `MakeGenericType` + `Activator.CreateInstance`: the only reflection in the library, kept in that one class so steps 4 and 7 only touch it. The wrapper resolves `typeof(IRequestHandler<TRequest, TResponse>)` (a type token, not reflection) and calls `HandleAsync` directly.
+- **The factory is a `static` lambda using only its key and `typeof(TResponse)`** (`static requestType => ...`; it shadows `Get`'s parameter of the same name, and `static` guarantees it can't use the outer one). Type parameters aren't captures, so the compiler caches one delegate per `TResponse`: no allocation on a cache hit. `static` makes any future capture (e.g. of `request`) a build error. The `factoryArgument` overload is only needed for runtime values.
 - **Why `(TRequest)request` in the wrapper is safe:** not the constraint (`TRequest : IRequest<TResponse>` only goes the other way; the wrapper's parameter would accept any `IRequest<TResponse>`), but the cache invariant: the wrapper's `TRequest` *is* the key `request.GetType()`, and `Mediator` only ever hands it that same request. That's why the wrappers are `internal`.
 - Wrapper methods follow the `Async` convention (`HandleAsync`); the abstract base and the implementation have distinct names so `typeof(X<,>)` can't silently pick the wrong one.
 - Reflection lessons from the naive version: `BindingFlags.DoNotWrapExceptions` belongs on `Invoke`, not `GetMethod` (as a lookup filter it matches nothing); `!` is a promise to the compiler, so a wrong one fails at the next use, not where the mistake is.
@@ -74,7 +75,7 @@ Planned later: `tests/Switchboard.Tests` (step 5), `benchmarks/Switchboard.Bench
 
 Known, accepted for now:
 
-- A type implementing `IRequest<>` twice (e.g. `IRequest<int>` and `IRequest<string>`) shares one cache key, so the second `TResponse` hits the "Invalid wrapper type" exception, whose message doesn't say why. Option: one cache per `TResponse` (static generic class), which also removes the `object` value and the cast.
+- `SendAsync` isn't `async`, so a missing handler, or a handler that throws before its first `await`, throws from the call instead of faulting the returned `ValueTask` (same as MediatR). Only visible when a send is started and awaited later; revisit for step 2's `Task.WhenAll` publisher.
 - A missing handler still caches its wrapper (it's created before the handler lookup). Harmless.
 
 **Next:** step 2 (notifications + publisher strategies), per the build plan.

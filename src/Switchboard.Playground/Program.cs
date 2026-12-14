@@ -41,16 +41,22 @@ catch (InvalidOperationException ex)
     Console.WriteLine($"--- missing handler: {ex.Message}");
 }
 
-// Playground-only diagnostic: peeks at Mediator's private static wrapper cache by reflection.
-// Each entry is created by the GetOrAdd factory, so "count stays at 2 after round 2" means
+// Playground-only diagnostic: peeks at the internal per-response wrapper caches by reflection.
+// Each entry is created by the GetOrAdd factory, so "counts unchanged after round 2" means
 // the factory (and its MakeGenericType + Activator.CreateInstance) ran once per request type.
 static void PrintWrapperCache()
 {
-    var field = typeof(Mediator).GetField("Wrappers", BindingFlags.NonPublic | BindingFlags.Static)
-        ?? throw new InvalidOperationException("Mediator.Wrappers not found; was the cache field renamed?");
+    var openCache = typeof(Mediator).Assembly.GetType("Switchboard.RequestHandlerWrapperCache`1")
+        ?? throw new InvalidOperationException("RequestHandlerWrapperCache<> not found; was it renamed or moved?");
 
-    var cache = (IDictionary)field.GetValue(null)!;
-    var keys = string.Join(", ", cache.Keys.Cast<Type>().Select(t => t.Name));
+    foreach (var responseType in new[] { typeof(string), typeof(Unit) })
+    {
+        var field = openCache.MakeGenericType(responseType).GetField("_wrappers", BindingFlags.NonPublic | BindingFlags.Static)
+            ?? throw new InvalidOperationException("RequestHandlerWrapperCache<>._wrappers not found; was the field renamed?");
 
-    Console.WriteLine($"wrapper cache: {cache.Count} entries ({keys})");
+        var cache = (IDictionary)field.GetValue(null)!;
+        var keys = string.Join(", ", cache.Keys.Cast<Type>().Select(t => t.Name));
+
+        Console.WriteLine($"wrapper cache <{responseType.Name}>: {cache.Count} entries ({keys})");
+    }
 }
