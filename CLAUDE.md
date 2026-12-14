@@ -91,7 +91,28 @@ Known, accepted for now:
 - `SendAsync` isn't `async`, so a missing handler, or a handler that throws before its first `await`, throws from the call instead of faulting the returned `ValueTask` (same as MediatR). Only visible when a send is started and awaited later; revisit for step 2's `Task.WhenAll` publisher.
 - A missing handler still caches its wrapper (it's created before the handler lookup). Harmless.
 
-**Next:** step 2 (notifications + publisher strategies), per the build plan.
+**Next: step 2 (notifications), not started.** Branch `step-2-notifications` from `origin/main`. Goal: `PublishAsync(new UserCreated(42))` runs every registered handler for that notification, with a chosen strategy.
+
+I write (library):
+
+1. Contracts in `Abstractions/`: `INotification`, `INotificationHandler<in TNotification>` (`HandleAsync(TNotification, CancellationToken)`), `IPublisher` (`PublishAsync`), and `IMediator : ISender, IPublisher`; `Mediator` implements `IMediator`.
+2. A notification wrapper cached per notification type, like step 1 (one reflection call per type), resolving `IEnumerable<INotificationHandler<TNotification>>`.
+3. `INotificationPublisher` strategy with two implementations:
+   - `ForeachAwaitPublisher`: sequential, in registration order, stops at the first exception.
+   - `TaskWhenAllPublisher`: parallel, surfaces every failure.
+
+Playground (can be written for me): one notification, three handlers, one throws; run it with both strategies.
+
+Decide and discuss:
+
+- Return type: `ValueTask` or `Task` for `PublishAsync` and the strategy, given `Task.WhenAll` needs tasks.
+- `await Task.WhenAll(...)` rethrows only the first exception; the returned task's `.Exception` holds all of them.
+- Synchronous throws (the accepted `SendAsync` behaviour above): a handler that throws before its first `await` escapes the `WhenAll` loop unless it's started inside something that captures it.
+- Parallel handlers sharing a scoped service (e.g. a `DbContext`) will break.
+- Zero handlers is not an error.
+- Polymorphic dispatch: should a handler for a base notification receive derived ones? (Microsoft DI ignores variance, see conventions.)
+
+Done when: both strategies behave as described with a failing handler; sequential order matches registration order.
 
 ## Roadmap
 
