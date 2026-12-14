@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Read-only token: the build needs to read the repo and nothing else.
+permissions:
+  contents: read
+
+# One run per branch/PR: a new push cancels the run it replaces.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  # The job name is the required status check in the "main" ruleset: rename both together.
+  # No path filters on purpose: a required check that never reports blocks the PR forever.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+
+      # Directory.Build.props sets TreatWarningsAsErrors and EnforceCodeStyleInBuild,
+      # so warnings and .editorconfig violations fail this step too.
+      - run: dotnet build --configuration Release
