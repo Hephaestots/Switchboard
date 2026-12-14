@@ -38,9 +38,14 @@ Switchboard.slnx
 src/
   Switchboard/                core library
     Abstractions/             contracts only: IRequest<T>, IRequest, IRequestHandler<,>, ISender, Unit
-    Mediator.cs               ISender implementation
+    Mediator.cs               ISender implementation; static wrapper cache
+    RequestHandlerWrapper.cs  internal abstract RequestHandlerWrapper<TResponse>
+    RequestHandlerWrapperImplementation.cs   internal sealed <TRequest, TResponse>: typed handler call
   Switchboard.Playground/     console app for trying things
-    Requests/GetDog.cs        sample request + handler
+    Requests/GetDog.cs        request + handler (IRequest<string>)
+    Requests/PetDog.cs        command + handler (IRequest = IRequest<Unit>)
+    Requests/GetCat.cs        request with no handler, shows the missing-handler exception
+    Program.cs                sends each type twice, prints Mediator's wrapper cache via reflection
 ```
 
 Planned later: `tests/Switchboard.Tests` (step 5), `benchmarks/Switchboard.Benchmarks` (step 6), `src/Switchboard.SourceGenerator` (step 7, targets netstandard2.0).
@@ -55,33 +60,28 @@ Planned later: `tests/Switchboard.Tests` (step 5), `benchmarks/Switchboard.Bench
 - `IRequestHandler<in TRequest, TResponse> where TRequest : IRequest<TResponse>`. The handler's `CancellationToken` has no default; only `ISender` has one.
 - Commands without a result use `IRequest` (= `IRequest<Unit>`); `Unit` is a `readonly record struct` with `Unit.Value`.
 - Microsoft DI ignores variance when resolving: a handler for a base type is not found for derived types unless registration/dispatch does it deliberately (relevant for step 2).
+- **Dispatch via a cached wrapper.** `Mediator` keeps a `static ConcurrentDictionary<Type, object>` keyed by `request.GetType()`. On a miss, `GetOrAdd`'s factory builds `RequestHandlerWrapperImplementation<TRequest, TResponse>` with `MakeGenericType` + `Activator.CreateInstance`; that is the only reflection. The wrapper resolves `typeof(IRequestHandler<TRequest, TResponse>)` (a type token, not reflection) and calls `HandleAsync` directly.
+- **The factory is a `static` lambda using only its key and `typeof(TResponse)`.** Type parameters aren't captures, so the compiler caches one delegate per `TResponse`: no allocation on a cache hit. `static` makes any future capture (e.g. of `request`) a build error. The `factoryArgument` overload is only needed for runtime values.
+- **Why `(TRequest)request` in the wrapper is safe:** not the constraint (`TRequest : IRequest<TResponse>` only goes the other way; the wrapper's parameter would accept any `IRequest<TResponse>`), but the cache invariant: the wrapper's `TRequest` *is* the key `request.GetType()`, and `Mediator` only ever hands it that same request. That's why the wrappers are `internal`.
+- Wrapper methods follow the `Async` convention (`HandleAsync`); the abstract base and the implementation have distinct names so `typeof(X<,>)` can't silently pick the wrong one.
+- Reflection lessons from the naive version: `BindingFlags.DoNotWrapExceptions` belongs on `Invoke`, not `GetMethod` (as a lookup filter it matches nothing); `!` is a promise to the compiler, so a wrong one fails at the next use, not where the mistake is.
+- Playground uses `BuildServiceProvider(validateScopes: true)`, `await using` for the root provider and an `AsyncScope`, and the mediator is built from `scope.ServiceProvider` and typed as `ISender`.
 
 ## Current status
 
 - **Step 0 (scaffold):** done, committed.
-- **Step 1 (requests):** in progress. The naive reflection-based `Mediator.SendAsync` is done and reviewed (prints `Woof!` for `GetDog`); keep it as the known-good baseline for the wrapper.
+- **Step 1 (requests):** done, on branch `step-1-requests` (not merged or pushed). All "done when" checks pass in the Playground: `GetDog` and `PetDog` dispatch; `GetCat` throws `No handler registered for GetCat. Expected IRequestHandler<GetCat, String>.`; the wrapper cache holds 2 entries after sending each type twice.
 
-What the naive version settled:
+Known, accepted for now:
 
-- A missing handler throws a clear `InvalidOperationException`.
-- `Invoke(handler, BindingFlags.DoNotWrapExceptions, null, args, null)` so handler exceptions aren't wrapped in `TargetInvocationException`. That flag belongs on `Invoke`, not `GetMethod`: as a lookup filter without `Public`/`Instance` it matches nothing and returns null.
-- `GetMethod(nameof(IRequestHandler<,>.HandleAsync))!`: the method always exists on the closed interface, so `!` rather than a manual throw.
-- `SendAsync` isn't `async`; it unboxes and returns the handler's `ValueTask<TResponse>` (`Invoke`'s result is `!` because a struct return is always boxed, never null).
-- Playground: `BuildServiceProvider(validateScopes: true)`, the root provider and an `AsyncScope` both `await using`, the mediator built from `scope.ServiceProvider` and typed as `ISender`.
+- A type implementing `IRequest<>` twice (e.g. `IRequest<int>` and `IRequest<string>`) shares one cache key, so the second `TResponse` hits the "Invalid wrapper type" exception, whose message doesn't say why. Option: one cache per `TResponse` (static generic class), which also removes the `object` value and the cast.
+- A missing handler still caches its wrapper (it's created before the handler lookup). Harmless.
 
-**Next in step 1:** replace per-call reflection with a cached wrapper:
-
-- abstract `RequestHandlerWrapper<TResponse>` with `Handle(IRequest<TResponse>, IServiceProvider, CancellationToken)`
-- `RequestHandlerWrapperImpl<TRequest, TResponse>` that resolves `IRequestHandler<TRequest, TResponse>` and calls it with no reflection
-- `static ConcurrentDictionary<Type, object>` keyed by `request.GetType()`, filled once via `MakeGenericType` + `Activator.CreateInstance`
-
-Open question for me: why is casting `IRequest<TResponse>` to `TRequest` inside the wrapper safe?
-
-Step 1 "done when": two request types dispatch correctly; a missing handler throws a clear exception; reflection runs once per request type.
+**Next:** step 2 (notifications + publisher strategies), per the build plan.
 
 ## Roadmap
 
-1. Requests and responses (in progress)
+1. Requests and responses (done)
 2. Notifications + publisher strategies (sequential / `Task.WhenAll`)
 3. Pipeline behaviors (open generics, onion order, short-circuit); maybe C# 15 unions for results
 4. `AddSwitchboard` DI registration and assembly scanning
