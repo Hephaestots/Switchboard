@@ -42,3 +42,6 @@ jobs:
           prompt: "/code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}"
           # The inline-comment tool starts only when it is allowed here.
           claude_args: '--allowedTools "mcp__github_inline_comment__create_inline_comment"'
+          # TEMPORARY diagnostic: prints Claude's full transcript in the (public) run log.
+          # Reviews currently end after 2-3 turns without posting; remove once the cause is fixed.
+          show_full_output: true
