@@ -59,17 +59,15 @@ Planned later: `tests/Switchboard.Tests` (step 5), `benchmarks/Switchboard.Bench
 ## Current status
 
 - **Step 0 (scaffold):** done, committed.
-- **Step 1 (requests):** in progress. Naive reflection-based `Mediator.SendAsync` works for `GetDog`.
+- **Step 1 (requests):** in progress. The naive reflection-based `Mediator.SendAsync` is done and reviewed (prints `Woof!` for `GetDog`); keep it as the known-good baseline for the wrapper.
 
-Open review items on the naive `Mediator` and the Playground:
+What the naive version settled:
 
-1. **Wrapped exceptions:** `method.Invoke` wraps synchronous handler exceptions in `TargetInvocationException`. Use `BindingFlags.DoNotWrapExceptions`.
-2. **Scoped handler from root provider:** `GetDogHandler` is registered scoped but resolved from the root `ServiceProvider`, effectively a singleton. Use `BuildServiceProvider(validateScopes: true)` and a scope, or transient for now.
-3. **Don't throw `NullReferenceException` manually.** `GetMethod` can't return null here; use `nameof(IRequestHandler<,>.HandleAsync)` and `!`, or `InvalidOperationException`.
-4. Drop `async`/`await` in `SendAsync`; return the `ValueTask` directly.
-5. In `Program.cs`, type the mediator as `ISender`.
-
-Done: a missing handler now throws a clear `InvalidOperationException`.
+- A missing handler throws a clear `InvalidOperationException`.
+- `Invoke(handler, BindingFlags.DoNotWrapExceptions, null, args, null)` so handler exceptions aren't wrapped in `TargetInvocationException`. That flag belongs on `Invoke`, not `GetMethod`: as a lookup filter without `Public`/`Instance` it matches nothing and returns null.
+- `GetMethod(nameof(IRequestHandler<,>.HandleAsync))!`: the method always exists on the closed interface, so `!` rather than a manual throw.
+- `SendAsync` isn't `async`; it unboxes and returns the handler's `ValueTask<TResponse>` (`Invoke`'s result is `!` because a struct return is always boxed, never null).
+- Playground: `BuildServiceProvider(validateScopes: true)`, the root provider and an `AsyncScope` both `await using`, the mediator built from `scope.ServiceProvider` and typed as `ISender`.
 
 **Next in step 1:** replace per-call reflection with a cached wrapper:
 

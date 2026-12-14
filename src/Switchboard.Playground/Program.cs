@@ -11,11 +11,13 @@ ServiceCollection services = new();
 services.AddScoped<IRequestHandler<GetDog, string>, GetDogHandler>();
 
 // Build service provider
-ServiceProvider serviceProvider = services.BuildServiceProvider();
+await using ServiceProvider serviceProvider = services.BuildServiceProvider(validateScopes: true);
+
+await using var scope = serviceProvider.CreateAsyncScope();
 
 // Create a mediator instance
-Mediator mediator = new(serviceProvider);
+ISender sender = new Mediator(scope.ServiceProvider);
 
-var response = await mediator.SendAsync(new GetDog(), CancellationToken.None);
+var response = await sender.SendAsync(new GetDog(), CancellationToken.None);
 
 Console.WriteLine(response);
