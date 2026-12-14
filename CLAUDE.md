@@ -35,6 +35,9 @@ dotnet run --project src/Switchboard.Playground
 
 ```
 Switchboard.slnx
+.github/workflows/
+  ci.yml                      required `build` check: dotnet build -c Release on every PR and push to main
+  claude-review.yml           automatic Claude review on ready PRs (custom prompt lives here)
 src/
   Switchboard/                core library
     Abstractions/             contracts only: IRequest<T>, IRequest, IRequestHandler<,>, ISender, Unit
@@ -50,6 +53,15 @@ src/
 ```
 
 Planned later: `tests/Switchboard.Tests` (step 5), `benchmarks/Switchboard.Benchmarks` (step 6), `src/Switchboard.SourceGenerator` (step 7, targets netstandard2.0).
+
+## Workflow
+
+- **`main` is protected** (GitHub ruleset "main"): changes land only through a pull request whose `build` check (`ci.yml`) passes. No required approvals (a solo author can't approve their own PR), no force pushes, no deletion. Don't commit to `main` locally.
+- **One branch per step or fix** (e.g. `step-2-notifications`), branched from `origin/main`. Open the PR as a draft while iterating; mark it ready to get a review.
+- **Claude review** (`claude-review.yml`) runs on ready, same-repo PRs: findings inline on the exact lines (**Bug** / **Design** / **Style**) plus one `## Claude review` summary that each push updates. It follows "How to work with me", comments only, never approves or merges, and isn't a required check.
+- **I merge.** Claude may push branches and open PRs when asked, but never merges.
+- **Changing `claude-review.yml`:** its own PR is never reviewed (the action only runs a workflow file identical to `main`'s). After merging, trigger a review on another open PR with a new commit (e.g. merging `main` into it); reopening right after the merge can reuse a stale merge ref and fail.
+- **Auth:** the `CLAUDE_CODE_OAUTH_TOKEN` repo secret, from `claude setup-token` on my Claude subscription, so reviews count against my plan's usage limits. Actions minutes are free (public repo).
 
 ## Conventions and decisions so far
 
@@ -71,7 +83,8 @@ Planned later: `tests/Switchboard.Tests` (step 5), `benchmarks/Switchboard.Bench
 ## Current status
 
 - **Step 0 (scaffold):** done, committed.
-- **Step 1 (requests):** done, on branch `step-1-requests` (not merged or pushed). All "done when" checks pass in the Playground: `GetDog` and `PetDog` dispatch; `GetCat` throws `No handler registered for GetCat. Expected IRequestHandler<GetCat, String>.`; the wrapper cache holds 2 entries after sending each type twice.
+- **CI and Claude review:** set up (PRs #1, #2, #4, #5).
+- **Step 1 (requests):** done, merged to `main` (PR #3). All "done when" checks pass in the Playground: `GetDog` and `PetDog` dispatch; `GetCat` throws `No handler registered for GetCat. Expected IRequestHandler<GetCat, String>.`; the wrapper cache holds 2 entries after sending each type twice.
 
 Known, accepted for now:
 
