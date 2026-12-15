@@ -40,16 +40,28 @@ Switchboard.slnx
   claude-review.yml           automatic Claude review on ready PRs (custom prompt lives here)
 src/
   Switchboard/                core library
-    Abstractions/             contracts only: IRequest<T>, IRequest, IRequestHandler<,>, ISender, Unit
-    Mediator.cs               ISender implementation: null check, cache lookup, dispatch
-    RequestHandlerWrapperCache.cs   internal static <TResponse>: per-response wrapper cache, the only reflection
-    RequestHandlerWrapper.cs  internal abstract RequestHandlerWrapper<TResponse>
-    RequestHandlerWrapperImplementation.cs   internal sealed <TRequest, TResponse>: typed handler call
+    Abstractions/             contracts only: IRequest<T>, IRequest, IRequestHandler<,>, ISender, Unit,
+                              INotification, INotificationHandler<>, IPublisher, IMediator, INotificationPublisher (its XML doc holds the publisher contract)
+    Mediator.cs               IMediator implementation: null check, cache lookup, dispatch (send and publish)
+    SwitchboardServiceCollectionExtensions.cs   AddSwitchboard(options): registers the chosen INotificationPublisher
+    Options/SwitchboardOptions.cs   PublishSequentially / PublishSequentiallyStoppingOnFailure / PublishConcurrently / UseNotificationPublisher<T>
+    Publishers/               internal INotificationPublisher implementations:
+      ForeachAwaitAllPublisher.cs   sequential, every handler runs, failures collected (the default, also used when none is registered)
+      ForeachAwaitPublisher.cs      sequential, stops at the first failure
+      TaskWhenAllPublisher.cs       concurrent (Task.WhenAll), failures collected
+    Wrappers/                 internal; the only reflection is in the two *Cache classes
+      RequestHandlerWrapperCache.cs   static <TResponse>: per-response wrapper cache
+      RequestHandlerWrapper.cs        abstract RequestHandlerWrapper<TResponse>
+      RequestHandlerWrapperImplementation.cs   sealed <TRequest, TResponse>: typed handler call
+      NotificationHandlerWrapperCache.cs       static, non-generic: one cache for all notification types
+      NotificationHandlerWrapper.cs            abstract, non-generic
+      NotificationHandlerWrapperImplementation.cs   sealed <TNotification>: resolves handlers + publisher, casts once
   Switchboard.Playground/     console app for trying things
     Requests/GetDog.cs        request + handler (IRequest<string>)
     Requests/PetDog.cs        command + handler (IRequest = IRequest<Unit>)
     Requests/GetCat.cs        request with no handler, shows the missing-handler exception
-    Program.cs                sends each type twice, prints the per-response wrapper caches via reflection (reads the private `_wrappers` field by name)
+    Notifications/UserCreated.cs   notification + 3 handlers in registration order: email (fails after an await), audit (async), stats (sync)
+    Program.cs                sends each request type twice, then publishes UserCreated with each publisher; prints the per-response wrapper caches via reflection (reads `Switchboard.Wrappers.RequestHandlerWrapperCache`1` and its private static `Wrappers` field by name)
 ```
 
 Planned later: `tests/Switchboard.Tests` (step 5), `benchmarks/Switchboard.Benchmarks` (step 6), `src/Switchboard.SourceGenerator` (step 7, targets netstandard2.0).
@@ -78,6 +90,15 @@ Planned later: `tests/Switchboard.Tests` (step 5), `benchmarks/Switchboard.Bench
 - **Why `(TRequest)request` in the wrapper is safe:** not the constraint (`TRequest : IRequest<TResponse>` only goes the other way; the wrapper's parameter would accept any `IRequest<TResponse>`), but the cache invariant: the wrapper's `TRequest` *is* the key `request.GetType()`, and `Mediator` only ever hands it that same request. That's why the wrappers are `internal`.
 - Wrapper methods follow the `Async` convention (`HandleAsync`); the abstract base and the implementation have distinct names so `typeof(X<,>)` can't silently pick the wrong one.
 - Reflection lessons from the naive version: `BindingFlags.DoNotWrapExceptions` belongs on `Invoke`, not `GetMethod` (as a lookup filter it matches nothing); `!` is a promise to the compiler, so a wrong one fails at the next use, not where the mistake is.
+- Private static readonly fields are PascalCase (`.editorconfig`), e.g. the caches' `Wrappers`.
+- **Notifications.** `INotificationHandler<in TNotification>.HandleAsync(TNotification, CancellationToken)` returns `ValueTask`; the token has no default (a forgotten token must be a compile error). Each returned `ValueTask` is consumed exactly once; only `TaskWhenAllPublisher` converts it to a `Task`. `IPublisher.PublishAsync(INotification, CancellationToken = default)` takes the interface, like `SendAsync`, so dispatch is always on `notification.GetType()` (a generic `TNotification` would resolve handlers for the *static* type and silently find none). Zero handlers is not an error: resolving `IEnumerable<>` never returns null.
+- **Notification wrapper cache is non-generic.** The request cache is generic only so each `TResponse` gets exactly typed values; notifications have no response type, so one `ConcurrentDictionary<Type, NotificationHandlerWrapper>` does. The typed wrapper resolves `GetServices<INotificationHandler<TNotification>>()` (the `Type` overload already wraps in `IEnumerable<>`; passing `IEnumerable<...>` to it resolves `IEnumerable<IEnumerable<...>>`) and hands the handlers to the `INotificationPublisher`.
+- **`INotificationPublisher` has one generic method** (`PublishAsync<TNotification>(handlers, notification, ct)`): the wrapper knows `TNotification`, so the publisher gets typed handlers without an executor/delegate type (cost: a generic virtual call; measure in step 6). A synchronous throw in a handler is captured by calling it inside an `async` method. One interface, one class per behaviour (not one interface with a method per behaviour), so custom publishers implement one method and new behaviours (e.g. step 8's queued publishing) are new classes, not interface changes.
+- **Publisher contract** (on `INotificationPublisher`, since the compiler can't enforce it): zero handlers succeeds; outcomes go through the returned `ValueTask`; failures always surface as `AggregateException`, even for one (nested publishes nest aggregates, use `Flatten()`); cancellation of the caller's token with no failure throws the `OperationCanceledException` unwrapped, while a handler's own OCE with the token not cancelled is a failure.
+- **Default is "every handler runs"** (`ForeachAwaitAllPublisher`): handlers shouldn't know about each other, and with stop-at-first a broken email handler registered earlier keeps the audit handler from running. Without `AddSwitchboard` the wrapper falls back to `ForeachAwaitAllPublisher.Instance`, so `new Mediator(sp)` still publishes.
+- **Cancellation before publishing calls no handler** in all three publishers (`TaskWhenAllPublisher` checks the token before starting any), so a handler that ignores the token can't do its side effect after the caller cancelled. `ForeachAwaitAllPublisher` `break`s on cancellation instead of skipping each remaining handler one by one.
+- **No `Task.Run` per handler** in `TaskWhenAllPublisher`: it would cost a thread-pool hop per handler (most are I/O) and expose shared scoped services to real multi-threaded access even in their synchronous parts. A CPU-heavy handler can call `Task.Run` itself.
+- .NET 11's shared framework includes `Microsoft.Extensions.DependencyInjection.Abstractions`, so the library needs no package reference for it.
 - Playground uses `BuildServiceProvider(validateScopes: true)`, `await using` for the root provider and an `AsyncScope`, and the mediator is built from `scope.ServiceProvider` and typed as `ISender`.
 
 ## Current status
@@ -91,17 +112,18 @@ Known, accepted for now:
 - `SendAsync` isn't `async`, so a missing handler, or a handler that throws before its first `await`, throws from the call instead of faulting the returned `ValueTask` (same as MediatR). Only visible when a send is started and awaited later; revisit for step 2's `Task.WhenAll` publisher.
 - A missing handler still caches its wrapper (it's created before the handler lookup). Harmless.
 
-**Next: step 2 (notifications), not started.** Branch `step-2-notifications` from `origin/main`. Goal: `PublishAsync(new UserCreated(42))` runs every registered handler for that notification, with a chosen strategy.
+**Now: step 2 (notifications), in progress** on branch `step-2-notifications`, draft PR #8. Items 1 and 2 done; item 3 done as three publishers (`ForeachAwaitAllPublisher` default, `ForeachAwaitPublisher`, `TaskWhenAllPublisher`), chosen through `AddSwitchboard` (an early piece of step 4, kept minimal). The Playground publishes `UserCreated` once per publisher (fallback, stop-on-failure, concurrent), each in its own container; all "done when" checks pass: the fallback runs all three and reports the email failure, stop-on-failure runs only email, concurrent starts all three and reports the failure. Goal: `PublishAsync(new UserCreated(42))` runs every registered handler for that notification, with a chosen strategy.
 
 I write (library):
 
 1. Contracts in `Abstractions/`: `INotification`, `INotificationHandler<in TNotification>` (`HandleAsync(TNotification, CancellationToken)`), `IPublisher` (`PublishAsync`), and `IMediator : ISender, IPublisher`; `Mediator` implements `IMediator`.
 2. A notification wrapper cached per notification type, like step 1 (one reflection call per type), resolving `IEnumerable<INotificationHandler<TNotification>>`.
-3. `INotificationPublisher` strategy with two implementations:
+3. `INotificationPublisher` with three implementations:
+   - `ForeachAwaitAllPublisher`: sequential, in registration order, every handler runs, surfaces every failure (default).
    - `ForeachAwaitPublisher`: sequential, in registration order, stops at the first exception.
-   - `TaskWhenAllPublisher`: parallel, surfaces every failure.
+   - `TaskWhenAllPublisher`: concurrent, surfaces every failure.
 
-Playground (can be written for me): one notification, three handlers, one throws; run it with both strategies.
+Playground (can be written for me): one notification, three handlers, one throws; run it with each publisher.
 
 Decide and discuss:
 
@@ -112,7 +134,7 @@ Decide and discuss:
 - Zero handlers is not an error.
 - Polymorphic dispatch: should a handler for a base notification receive derived ones? (Microsoft DI ignores variance, see conventions.)
 
-Done when: both strategies behave as described with a failing handler; sequential order matches registration order.
+Done when: all three publishers behave as described with a failing handler; sequential order matches registration order.
 
 ## Roadmap
 

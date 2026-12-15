@@ -1,4 +1,5 @@
 ﻿using Switchboard.Abstractions;
+using Switchboard.Wrappers;
 
 namespace Switchboard;
 
@@ -12,7 +13,10 @@ public sealed class Mediator(IServiceProvider serviceProvider) : IMediator
 
         var wrapper = RequestHandlerWrapperCache<TResponse>.Get(request.GetType());
 
-        return wrapper.HandleAsync(request, serviceProvider, cancellationToken);
+        return wrapper.HandleAsync(
+            request, 
+            serviceProvider, 
+            cancellationToken);
     }
 
     /// <inheritdoc />
@@ -20,6 +24,11 @@ public sealed class Mediator(IServiceProvider serviceProvider) : IMediator
     {
         ArgumentNullException.ThrowIfNull(notification);
 
-        throw new NotImplementedException();
+        var wrapper = NotificationHandlerWrapperCache.Get(notification.GetType());
+
+        return wrapper.DispatchAsync(
+            notification, 
+            serviceProvider, 
+            cancellationToken);
     }
 }

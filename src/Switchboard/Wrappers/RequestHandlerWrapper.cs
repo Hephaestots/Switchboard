@@ -1,6 +1,6 @@
 ﻿using Switchboard.Abstractions;
 
-namespace Switchboard;
+namespace Switchboard.Wrappers;
 
 /// <summary>
 /// Typed only by <typeparamref name="TResponse"/>, which is all <see cref="Mediator.SendAsync"/> knows at compile time.

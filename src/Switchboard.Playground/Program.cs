@@ -5,6 +5,8 @@ using Microsoft.Extensions.DependencyInjection;
 
 using Switchboard;
 using Switchboard.Abstractions;
+using Switchboard.Options;
+using Switchboard.Playground.Notifications;
 using Switchboard.Playground.Requests;
 
 // Service collection
@@ -41,18 +43,56 @@ catch (InvalidOperationException ex)
     Console.WriteLine($"--- missing handler: {ex.Message}");
 }
 
+// One notification, three handlers (registered email, audit, stats; email fails), once per publisher.
+// Each run gets its own container, because the publisher is a registration.
+await PublishUserCreatedAsync("no AddSwitchboard: fallback ForeachAwaitAllPublisher", configure: null);
+await PublishUserCreatedAsync("PublishSequentiallyStoppingOnFailure: ForeachAwaitPublisher", o => o.PublishSequentiallyStoppingOnFailure());
+await PublishUserCreatedAsync("PublishConcurrently: TaskWhenAllPublisher", o => o.PublishConcurrently());
+
+static async Task PublishUserCreatedAsync(string label, Action<SwitchboardOptions>? configure)
+{
+    Console.WriteLine($"--- publish with {label}");
+
+    ServiceCollection services = new();
+
+    if (configure is not null)
+        services.AddSwitchboard(configure);
+
+    // Registration order is the order the sequential publishers run them in.
+    services.AddScoped<INotificationHandler<UserCreated>, SendWelcomeEmailHandler>();
+    services.AddScoped<INotificationHandler<UserCreated>, WriteAuditLogHandler>();
+    services.AddScoped<INotificationHandler<UserCreated>, UpdateStatsHandler>();
+
+    await using var serviceProvider = services.BuildServiceProvider(validateScopes: true);
+    await using var scope = serviceProvider.CreateAsyncScope();
+
+    IPublisher publisher = new Mediator(scope.ServiceProvider);
+
+    try
+    {
+        await publisher.PublishAsync(new UserCreated(42));
+        Console.WriteLine("  => all handlers succeeded");
+    }
+    catch (AggregateException ex)
+    {
+        // The publisher contract: failures always arrive as an AggregateException, even just one.
+        foreach (var inner in ex.Flatten().InnerExceptions)
+            Console.WriteLine($"  => failed: {inner.GetType().Name}: {inner.Message}");
+    }
+}
+
 // Playground-only diagnostic: peeks at the internal per-response wrapper caches by reflection.
 // Each entry is created by the GetOrAdd factory, so "counts unchanged after round 2" means
 // the factory (and its MakeGenericType + Activator.CreateInstance) ran once per request type.
 static void PrintWrapperCache()
 {
-    var openCache = typeof(Mediator).Assembly.GetType("Switchboard.RequestHandlerWrapperCache`1")
+    var openCache = typeof(Mediator).Assembly.GetType("Switchboard.Wrappers.RequestHandlerWrapperCache`1")
         ?? throw new InvalidOperationException("RequestHandlerWrapperCache<> not found; was it renamed or moved?");
 
     foreach (var responseType in new[] { typeof(string), typeof(Unit) })
     {
-        var field = openCache.MakeGenericType(responseType).GetField("_wrappers", BindingFlags.NonPublic | BindingFlags.Static)
-            ?? throw new InvalidOperationException("RequestHandlerWrapperCache<>._wrappers not found; was the field renamed?");
+        var field = openCache.MakeGenericType(responseType).GetField("Wrappers", BindingFlags.NonPublic | BindingFlags.Static)
+            ?? throw new InvalidOperationException("RequestHandlerWrapperCache<>.Wrappers not found; was the field renamed?");
 
         var cache = (IDictionary)field.GetValue(null)!;
         var keys = string.Join(", ", cache.Keys.Cast<Type>().Select(t => t.Name));
