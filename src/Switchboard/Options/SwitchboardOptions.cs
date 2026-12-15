@@ -28,7 +28,8 @@ public sealed class SwitchboardOptions
     public SwitchboardOptions PublishConcurrently() => UseNotificationPublisher<TaskWhenAllPublisher>();
 
     /// <summary>
-    /// The default. Runs handlers one at a time in registration order; a failing handler doesn't stop the ones after it.
+    /// Runs handlers one at a time in registration order; a failing handler doesn't stop the ones after it.
+    /// The same as the default, chosen explicitly.
     /// </summary>
     public SwitchboardOptions PublishSequentially() => UseNotificationPublisher<ForeachAwaitAllPublisher>();
 
