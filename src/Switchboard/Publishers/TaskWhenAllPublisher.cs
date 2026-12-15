@@ -8,27 +8,56 @@ namespace Switchboard.Publishers;
 internal sealed class TaskWhenAllPublisher : INotificationPublisher
 {
     public async ValueTask PublishAsync<TNotification>(
-        IEnumerable<INotificationHandler<TNotification>> handlers, 
+        IEnumerable<INotificationHandler<TNotification>> handlers,
         TNotification notification,
-        CancellationToken cancellationToken) 
+        CancellationToken cancellationToken)
         where TNotification : INotification
     {
         // Cancellation wins, as in the sequential publishers: a publish whose token is already cancelled throws,
         // even with zero handlers, and calls no handler, so one that ignores the token can't do its side effect anyway.
         cancellationToken.ThrowIfCancellationRequested();
 
-        var outcomes = await Task.WhenAll(
-            handlers.Select(handler => InvokeAsync(handler, notification, cancellationToken))).ConfigureAwait(false);
+        // If the handlers can't be counted without enumerating, materializing them to determine the true count is necessary.
+        if (!handlers.TryGetNonEnumeratedCount(out var count))
+        {
+            var handlerArray = handlers.ToArray();
+            handlers = handlerArray;
+            count = handlerArray.Length;
+        }
 
-        var errors = outcomes
-            .OfType<Exception>()
-            .Where(ex => ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-            .ToArray();
+        // If the count is zero, there's nothing to await, return.
+        if (count == 0)
+            return;
 
-        if (errors.Length > 0)
-            throw new AggregateException(errors);
+        var tasks = new Task<Exception?>[count];
+        var i = 0;
 
-        if (outcomes.OfType<OperationCanceledException>().FirstOrDefault() is { } cancellation)
+        foreach (var handler in handlers)
+            tasks[i++] = InvokeAsync(handler, notification, cancellationToken);
+
+        var outcomes = await Task.WhenAll(tasks).ConfigureAwait(false);
+
+        List<Exception>? exceptions = null;
+        OperationCanceledException? canceledException = null;
+
+        foreach (var outcome in outcomes)
+        {
+            if (outcome is null)
+                continue;
+
+            if (outcome is OperationCanceledException canceled && cancellationToken.IsCancellationRequested)
+            {
+                canceledException ??= canceled;
+                continue;
+            }
+
+            (exceptions ??= []).Add(outcome);
+        }
+
+        if (exceptions is not null)
+            throw new AggregateException(exceptions);
+
+        if (canceledException is { } cancellation)
             ExceptionDispatchInfo.Throw(cancellation);
     }
 
