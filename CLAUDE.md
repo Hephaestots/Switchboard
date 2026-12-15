@@ -120,42 +120,45 @@ Planned later: `tests/Switchboard.Tests` (step 5), `benchmarks/Switchboard.Bench
 - **Step 0 (scaffold):** done, committed.
 - **CI and Claude review:** set up (PRs #1, #2, #4, #5).
 - **Step 1 (requests):** done, merged to `main` (PR #3). All "done when" checks pass in the Playground: `GetDog` and `PetDog` dispatch; `GetCat` throws `No handler registered for GetCat. Expected IRequestHandler<GetCat, String>.`; the wrapper cache holds 2 entries after sending each type twice.
+- **Step 2 (notifications):** done, merged to `main` (PR #8). `ForeachAwaitAllPublisher` (default), `ForeachAwaitPublisher` and `TaskWhenAllPublisher` behave as described with a failing handler; dispatch reaches base-type, interface and catch-all handlers (see conventions); outcome rules (failures win, cancellation unwrapped, a handler's own OCE is a failure) checked in all three.
 
 Known, accepted for now:
 
-- `SendAsync` isn't `async`, so a missing handler, or a handler that throws before its first `await`, throws from the call instead of faulting the returned `ValueTask` (same as MediatR). Only visible when a send is started and awaited later; revisit for step 2's `Task.WhenAll` publisher.
+- `SendAsync` isn't `async`, so a missing handler, or a handler that throws before its first `await`, throws from the call instead of faulting the returned `ValueTask` (same as MediatR). Only visible when a send is started and awaited later; `TaskWhenAllPublisher` captures it with an `async` invoke; revisit for behaviors in step 3.
 - A missing handler still caches its wrapper (it's created before the handler lookup). Harmless.
 - `AddSwitchboard` and `SwitchboardOptions` were written ahead of the plan during step 2, only to choose a publisher. They're provisional, not stable public API: step 4 owns DI and decides how `IMediator`, `ISender`, `IPublisher`, handlers and the publisher are registered, with which lifetimes, and how scanning works. It may reshape or replace the options methods (`PublishConcurrently()` etc.) to fit. Until then `new Mediator(sp)` works without them (the fallback publisher).
 - Per-publish cost (one `List`, a `GetServices` per handler group including the always-present `INotification` catch-all, one `VariantHandler` per base-type handler, plus the publisher lookup): accepted for now; record a baseline in step 6 before optimising.
 
-**Now: step 2 (notifications), in review** on branch `step-2-notifications`, PR #8 (ready; Claude review: 0 bugs, 3 design, all addressed or deferred). Items 1 and 2 done; item 3 done as three publishers (`ForeachAwaitAllPublisher` default, `ForeachAwaitPublisher`, `TaskWhenAllPublisher`), chosen through `AddSwitchboard` (provisional, see "Known, accepted for now"). The Playground publishes `UserCreated` once per publisher (fallback, stop-on-failure, concurrent), each in its own container; all "done when" checks pass: the fallback runs all three and reports the email failure, stop-on-failure runs only email, concurrent starts all three and reports the failure. Goal: `PublishAsync(new UserCreated(42))` runs every registered handler for that notification, with a chosen strategy.
+**Now: step 3 (pipeline behaviors)** on branch `step-3-pipeline-behaviors`. Goal: cross-cutting code (logging, validation, transactions) wraps every request handler without the handler knowing.
 
 I write (library):
 
-1. Contracts in `Abstractions/`: `INotification`, `INotificationHandler<in TNotification>` (`HandleAsync(TNotification, CancellationToken)`), `IPublisher` (`PublishAsync`), and `IMediator : ISender, IPublisher`; `Mediator` implements `IMediator`.
-2. A notification wrapper cached per notification type, like step 1 (one reflection call per type), resolving the handlers into one list (`IReadOnlyList<INotificationHandler<TNotification>>` for the publisher).
-3. `INotificationPublisher` with three implementations:
-   - `ForeachAwaitAllPublisher`: sequential, in registration order, every handler runs, surfaces every failure (default).
-   - `ForeachAwaitPublisher`: sequential, in registration order, stops at the first exception.
-   - `TaskWhenAllPublisher`: concurrent, surfaces every failure.
+1. Contracts in `Abstractions/`: `delegate ValueTask<TResponse> RequestHandlerDelegate<TResponse>(...)` (the "next" step) and `IPipelineBehavior<in TRequest, TResponse> where TRequest : IRequest<TResponse>` with `HandleAsync(request, next, cancellationToken)`.
+2. In `RequestHandlerWrapperImplementation`: resolve the behaviors for `<TRequest, TResponse>`, fold them in reverse around the handler call into one delegate, and invoke it. Registration order is execution order (first registered = outermost).
 
-Playground (can be written for me): one notification, three handlers, one throws; run it with each publisher.
+Playground (can be written for me):
+
+- `LoggingBehavior<,>`: logs the request name and elapsed time; registered as an open generic, `services.AddTransient(typeof(IPipelineBehavior<,>), typeof(LoggingBehavior<,>))`.
+- `ValidationBehavior<,>`: rejects requests that fail a simple rule, without calling `next`.
+- `TransactionBehavior<,>`: only for requests marked with a Playground `ICommand` marker, through a generic constraint.
+- Registration stays manual in the Playground: step 4 owns `AddSwitchboard` and scanning.
 
 Decide and discuss:
 
-- Return type: `ValueTask` or `Task` for `PublishAsync` and the strategy, given `Task.WhenAll` needs tasks.
-- `await Task.WhenAll(...)` rethrows only the first exception; the returned task's `.Exception` holds all of them.
-- Synchronous throws (the accepted `SendAsync` behaviour above): a handler that throws before its first `await` escapes the `WhenAll` loop unless it's started inside something that captures it.
-- Parallel handlers sharing a scoped service (e.g. a `DbContext`) will break.
-- Zero handlers is not an error.
-- Polymorphic dispatch: decided, the wrapper walks the hierarchy (see conventions).
+- Why registration order becomes execution order, and why that matters (validation outside or inside the transaction?).
+- Short-circuiting: returning without calling `next()` (validation, caching).
+- Does `next` take the `CancellationToken` (so a behavior can pass a linked or timeout token down) or capture it? A delegate with no parameters captures it per send.
+- Closures in the fold allocate per send (one per behavior); worth optimizing now or after step 6's baseline?
+- How an open-generic registration plus a generic constraint lets DI skip a behavior for some requests (and what happens when the constraint isn't met: MS DI skips it silently for `IEnumerable<>` resolution).
+- Zero behaviors: the fold should collapse to the plain handler call (no extra delegate).
+- Consistency with publish: should `SendAsync` also return a cancelled task before resolving (the handler and every behavior) when the token is already cancelled? And the accepted "`SendAsync` isn't `async`" note: a behavior that throws before its first `await` now throws from the call.
+- Maybe: C# 15 unions for results (roadmap), only if it fits naturally.
 
-Done when: all three publishers behave as described with a failing handler; sequential order matches registration order.
-
+Done when: console output shows behaviors nesting like an onion (enter A, enter B, handler, exit B, exit A); validation short-circuits without hitting the handler; the transaction behavior runs only for commands.
 ## Roadmap
 
 1. Requests and responses (done)
-2. Notifications + publisher strategies (sequential / `Task.WhenAll`)
+2. Notifications + publisher strategies (done)
 3. Pipeline behaviors (open generics, onion order, short-circuit); maybe C# 15 unions for results
 4. `AddSwitchboard` DI registration and assembly scanning (replaces the provisional `AddSwitchboard`/`SwitchboardOptions` from step 2; scanning must not also register base-type handlers for derived notifications, the wrapper already dispatches to them)
 5. xUnit tests through the public API
