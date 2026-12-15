@@ -25,7 +25,9 @@
 /// </description></item>
 /// <item><description>
 /// Cancellation wins: if <c>cancellationToken</c> is already cancelled when publishing starts, throw before calling
-/// any handler, even when there are none. Check between sequential handlers too.
+/// any handler, even when there are none. Check again before each further handler starts, whether handlers run one
+/// after another or are started together in a loop: a handler that cancels the token keeps the rest from starting.
+/// Handlers already started are still awaited, and skipping any because of cancellation means the publish was cancelled.
 /// </description></item>
 /// <item><description>
 /// When <c>cancellationToken</c> is cancelled and no handler failed, throw the
@@ -40,7 +42,7 @@
 public interface INotificationPublisher
 {
     ValueTask PublishAsync<TNotification>(
-        IEnumerable<INotificationHandler<TNotification>> handlers,
+        IReadOnlyList<INotificationHandler<TNotification>> handlers,
         TNotification notification,
         CancellationToken cancellationToken)
         where TNotification : INotification;

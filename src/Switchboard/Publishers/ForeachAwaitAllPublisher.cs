@@ -1,5 +1,3 @@
-using System.Runtime.ExceptionServices;
-
 using Switchboard.Abstractions;
 
 namespace Switchboard.Publishers;
@@ -10,7 +8,7 @@ internal sealed class ForeachAwaitAllPublisher : INotificationPublisher
     public static readonly ForeachAwaitAllPublisher Instance = new();
 
     public async ValueTask PublishAsync<TNotification>(
-        IEnumerable<INotificationHandler<TNotification>> handlers, 
+        IReadOnlyList<INotificationHandler<TNotification>> handlers, 
         TNotification notification, 
         CancellationToken cancellationToken) 
         where TNotification : INotification
@@ -29,22 +27,18 @@ internal sealed class ForeachAwaitAllPublisher : INotificationPublisher
                 cancellationToken.ThrowIfCancellationRequested();
                 await handler.HandleAsync(notification, cancellationToken).ConfigureAwait(false);
             }
-            catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
-            {
-                // Every remaining handler would only hit ThrowIfCancellationRequested.
-                cancellation = ex;
-                break;
-            }
             catch (Exception ex)
             {
+                if (PublishOutcome.IsCancellation(ex, cancellationToken, out var canceled))
+                {
+                    cancellation ??= canceled;
+                    break;
+                }
+
                 (exceptions ??= []).Add(ex);
             }
         }
 
-        if (exceptions is not null)
-            throw new AggregateException(exceptions);
-
-        if (cancellation is not null)
-            ExceptionDispatchInfo.Throw(cancellation);
+        PublishOutcome.ThrowIfAny(exceptions, cancellation);
     }
 }

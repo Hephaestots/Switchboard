@@ -6,7 +6,7 @@ namespace Switchboard.Publishers;
 internal sealed class ForeachAwaitPublisher : INotificationPublisher
 {
     public async ValueTask PublishAsync<TNotification>(
-        IEnumerable<INotificationHandler<TNotification>> handlers,
+        IReadOnlyList<INotificationHandler<TNotification>> handlers,
         TNotification notification,
         CancellationToken cancellationToken)
         where TNotification : INotification
@@ -22,9 +22,9 @@ internal sealed class ForeachAwaitPublisher : INotificationPublisher
             {
                 await handler.HandleAsync(notification, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when (!PublishOutcome.IsCancellation(ex, cancellationToken, out _))
             {
-                throw new AggregateException(ex);
+                throw PublishOutcome.Failure([ex]);
             }
         }
     }
