@@ -11,7 +11,7 @@
 /// </para>
 /// <list type="bullet">
 /// <item><description>
-/// Zero handlers is not an error: complete successfully.
+/// Zero handlers is not an error: complete successfully (unless the token is already cancelled, see below).
 /// </description></item>
 /// <item><description>
 /// Report outcomes through the returned <see cref="ValueTask"/>, never by throwing from the call itself
@@ -22,6 +22,10 @@
 /// Handler failures surface as an <see cref="AggregateException"/>, even when only one handler failed, so the
 /// exception's type doesn't depend on how many handlers failed. A handler that publishes a failing notification
 /// itself nests one aggregate in another; callers use <see cref="AggregateException.Flatten"/> to reach the originals.
+/// </description></item>
+/// <item><description>
+/// Cancellation wins: if <c>cancellationToken</c> is already cancelled when publishing starts, throw before calling
+/// any handler, even when there are none. Check between sequential handlers too.
 /// </description></item>
 /// <item><description>
 /// When <c>cancellationToken</c> is cancelled and no handler failed, throw the

@@ -9,6 +9,7 @@ Build plan (nine steps, each with goals, review points, "done when" checks and r
 ## How to work with me
 
 - **I write the library code.** Don't implement `src/Switchboard` features unless I explicitly ask. Review, explain, give hints, sketch signatures or skeletons with the body left to me, and ask guiding questions.
+- **Handing library code to Claude:** only when I explicitly ask for that piece, and I review it with you afterwards (a walkthrough of the non-obvious parts) so I can explain it before merging. Commits for that code carry the `Co-Authored-By` line; that's expected, not a violation of the rule above.
 - **Explain the why.** For every review comment, say what breaks and when (a concrete scenario), not just "do X".
 - **Order review findings by severity:** bugs first, then design, then style.
 - Small mechanical clean-ups (moving files, renaming, deleting experiments) are fine to do when I ask.
@@ -43,7 +44,7 @@ src/
     Abstractions/             contracts only: IRequest<T>, IRequest, IRequestHandler<,>, ISender, Unit,
                               INotification, INotificationHandler<>, IPublisher, IMediator, INotificationPublisher (its XML doc holds the publisher contract)
     Mediator.cs               IMediator implementation: null check, cache lookup, dispatch (send and publish)
-    SwitchboardServiceCollectionExtensions.cs   AddSwitchboard(options): registers the chosen INotificationPublisher
+    SwitchboardServiceCollectionExtensions.cs   AddSwitchboard(options): registers the chosen INotificationPublisher (provisional, step 4 owns DI)
     Options/SwitchboardOptions.cs   PublishSequentially / PublishSequentiallyStoppingOnFailure / PublishConcurrently / UseNotificationPublisher<T>
     Publishers/               internal INotificationPublisher implementations:
       ForeachAwaitAllPublisher.cs   sequential, every handler runs, failures collected (the default, also used when none is registered)
@@ -106,7 +107,7 @@ Planned later: `tests/Switchboard.Tests` (step 5), `benchmarks/Switchboard.Bench
   - **Handlers are resolved up front** into one flat `List`, before the publisher runs (`DispatchAsync` isn't async): a handler that can't be resolved throws from `PublishAsync` before any handler has run, instead of faulting the task halfway. A flat list over an array of arrays: the publishers need no group boundaries, and they'd flatten it anyway.
   - **Each registration runs once, through the interface it was registered under.** Calling a base-type handler through `INotificationHandler<TNotification>` (variance) lets the runtime pick the implementation: a class implementing the exact type ran that method for its `INotification` registration too, and a class implementing two unrelated variant matches (`IAuditable`, `IUserEvent`) ran whichever interface it *declares first*. So base-type groups wrap each handler in `VariantHandler`, which calls through `INotificationHandler<TBase>`. Cost: one allocation per base-type handler per publish; exact handlers aren't wrapped.
   - **At-least-once is the user's concern, library-made duplicates are ours.** Retries after a failure and crashes after a commit rerun handlers, and nothing in-process can prevent that, so `IPublisher` tells users to make persisting handlers idempotent. But the library must never add duplicates or wrong calls of its own (the reason for the adapter).
-- **Cancellation before publishing calls no handler** in all three publishers (`TaskWhenAllPublisher` checks the token before starting any), so a handler that ignores the token can't do its side effect after the caller cancelled. `ForeachAwaitAllPublisher` `break`s on cancellation instead of skipping each remaining handler one by one.
+- **Cancellation wins.** All three publishers check the token once before any handler (the sequential ones also between handlers), so a publish whose token is already cancelled throws `OperationCanceledException` even with zero handlers, and calls no handler (settled after the PR #8 review found `TaskWhenAllPublisher` throwing where the sequential ones succeeded), so a handler that ignores the token can't do its side effect after the caller cancelled. `ForeachAwaitAllPublisher` `break`s on cancellation instead of skipping each remaining handler one by one.
 - **No `Task.Run` per handler** in `TaskWhenAllPublisher`: it would cost a thread-pool hop per handler (most are I/O) and expose shared scoped services to real multi-threaded access even in their synchronous parts. A CPU-heavy handler can call `Task.Run` itself.
 - .NET 11's shared framework includes `Microsoft.Extensions.DependencyInjection.Abstractions`, so the library needs no package reference for it.
 - Playground uses `BuildServiceProvider(validateScopes: true)`, `await using` for the root provider and an `AsyncScope`, and the mediator is built from `scope.ServiceProvider` and typed as `ISender`.
@@ -121,8 +122,10 @@ Known, accepted for now:
 
 - `SendAsync` isn't `async`, so a missing handler, or a handler that throws before its first `await`, throws from the call instead of faulting the returned `ValueTask` (same as MediatR). Only visible when a send is started and awaited later; revisit for step 2's `Task.WhenAll` publisher.
 - A missing handler still caches its wrapper (it's created before the handler lookup). Harmless.
+- `AddSwitchboard` and `SwitchboardOptions` were written ahead of the plan during step 2, only to choose a publisher. They're provisional, not stable public API: step 4 owns DI and decides how `IMediator`, `ISender`, `IPublisher`, handlers and the publisher are registered, with which lifetimes, and how scanning works. It may reshape or replace the options methods (`PublishConcurrently()` etc.) to fit. Until then `new Mediator(sp)` works without them (the fallback publisher).
+- Per-publish cost (one `List`, a `GetServices` per handler group including the always-present `INotification` catch-all, one `VariantHandler` per base-type handler, plus the publisher lookup): accepted for now; record a baseline in step 6 before optimising.
 
-**Now: step 2 (notifications), in progress** on branch `step-2-notifications`, draft PR #8. Items 1 and 2 done; item 3 done as three publishers (`ForeachAwaitAllPublisher` default, `ForeachAwaitPublisher`, `TaskWhenAllPublisher`), chosen through `AddSwitchboard` (an early piece of step 4, kept minimal). The Playground publishes `UserCreated` once per publisher (fallback, stop-on-failure, concurrent), each in its own container; all "done when" checks pass: the fallback runs all three and reports the email failure, stop-on-failure runs only email, concurrent starts all three and reports the failure. Goal: `PublishAsync(new UserCreated(42))` runs every registered handler for that notification, with a chosen strategy.
+**Now: step 2 (notifications), in review** on branch `step-2-notifications`, PR #8 (ready; Claude review: 0 bugs, 3 design, all addressed or deferred). Items 1 and 2 done; item 3 done as three publishers (`ForeachAwaitAllPublisher` default, `ForeachAwaitPublisher`, `TaskWhenAllPublisher`), chosen through `AddSwitchboard` (provisional, see "Known, accepted for now"). The Playground publishes `UserCreated` once per publisher (fallback, stop-on-failure, concurrent), each in its own container; all "done when" checks pass: the fallback runs all three and reports the email failure, stop-on-failure runs only email, concurrent starts all three and reports the failure. Goal: `PublishAsync(new UserCreated(42))` runs every registered handler for that notification, with a chosen strategy.
 
 I write (library):
 
@@ -151,7 +154,7 @@ Done when: all three publishers behave as described with a failing handler; sequ
 1. Requests and responses (done)
 2. Notifications + publisher strategies (sequential / `Task.WhenAll`)
 3. Pipeline behaviors (open generics, onion order, short-circuit); maybe C# 15 unions for results
-4. `AddSwitchboard` DI registration and assembly scanning
+4. `AddSwitchboard` DI registration and assembly scanning (replaces the provisional `AddSwitchboard`/`SwitchboardOptions` from step 2; scanning must not also register base-type handlers for derived notifications, the wrapper already dispatches to them)
 5. xUnit tests through the public API
 6. BenchmarkDotNet against MediatR and a direct call
 7. Incremental source generator, reflection-free, compile-time diagnostics

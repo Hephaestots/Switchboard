@@ -15,6 +15,10 @@ internal sealed class ForeachAwaitAllPublisher : INotificationPublisher
         CancellationToken cancellationToken) 
         where TNotification : INotification
     {
+        // Cancellation wins: a publish whose token is already cancelled throws, even with zero handlers.
+        // (The check inside the loop then handles cancellation between handlers.)
+        cancellationToken.ThrowIfCancellationRequested();
+
         List<Exception>? exceptions = null;
         OperationCanceledException? cancellation = null;
 

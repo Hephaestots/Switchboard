@@ -39,7 +39,8 @@ public interface IPublisher
     /// One or more handlers failed, even if only one did.
     /// </exception>
     /// <exception cref="OperationCanceledException">
-    /// <paramref name="cancellationToken"/> was cancelled and no handler failed.
+    /// <paramref name="cancellationToken"/> was cancelled and no handler failed. A token that's already cancelled
+    /// when publishing starts always throws, before any handler runs, even with no handlers registered.
     /// </exception>
     ValueTask PublishAsync(INotification notification, CancellationToken cancellationToken = default);
 }

@@ -13,8 +13,8 @@ internal sealed class TaskWhenAllPublisher : INotificationPublisher
         CancellationToken cancellationToken) 
         where TNotification : INotification
     {
-        // Same as the sequential publishers: a publish cancelled before it starts calls no handler,
-        // so a handler that ignores the token can't do its side effect anyway.
+        // Cancellation wins, as in the sequential publishers: a publish whose token is already cancelled throws,
+        // even with zero handlers, and calls no handler, so one that ignores the token can't do its side effect anyway.
         cancellationToken.ThrowIfCancellationRequested();
 
         var outcomes = await Task.WhenAll(
