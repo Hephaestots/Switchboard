@@ -1,6 +1,6 @@
 ﻿using Switchboard.Abstractions;
 
-namespace Switchboard;
+namespace Switchboard.Wrappers;
 
 internal sealed class RequestHandlerWrapperImplementation<TRequest, TResponse> : RequestHandlerWrapper<TResponse>
     where TRequest : IRequest<TResponse>
